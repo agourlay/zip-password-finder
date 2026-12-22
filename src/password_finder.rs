@@ -87,8 +87,11 @@ pub fn password_finder(
             let total =
                 password_generator_count(charset.len(), *min_password_len, *max_password_len);
             if let Some(starting_password) = starting_password {
+                // The count includes the starting password itself, which
+                // has not been tried yet, so it is not skipped.
                 skip =
-                    password_count_already_generated(charset, *min_password_len, starting_password);
+                    password_count_already_generated(charset, *min_password_len, starting_password)
+                        .saturating_sub(1);
             }
             (total, skip)
         }

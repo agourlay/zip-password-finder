@@ -78,10 +78,15 @@ impl PasswordGenerator {
             let password_len = password.len();
             let already_generated_count =
                 password_count_already_generated(&charset, min_size, &starting_password);
-            // decrease number of password to generate
-            total_to_generate -= already_generated_count;
+            // `already_generated_count` includes the starting password
+            // itself, which is still to be generated, so add it back.
+            // Otherwise the last password of the search space is skipped.
+            total_to_generate = total_to_generate
+                .saturating_sub(already_generated_count)
+                .saturating_add(1);
+            let skipped_count = already_generated_count.saturating_sub(1);
             progress_bar.println(format!(
-                "Starting search space for password length {password_len} from {starting_password} (skipping {already_generated_count} passwords)"
+                "Starting search space for password length {password_len} from {starting_password} (skipping {skipped_count} passwords)"
             ));
         } else {
             // possible passwords at min size
@@ -233,6 +238,22 @@ mod tests {
         assert_eq!(iter.next(), Some(b"bc".to_vec()));
         assert_eq!(iter.next(), Some(b"ca".to_vec()));
         assert_eq!(iter.next(), Some(b"cb".to_vec()));
+        // The last password of the search space must not be skipped.
+        assert_eq!(iter.next(), Some(b"cc".to_vec()));
+        assert_eq!(iter.next(), None);
+    }
+
+    #[test]
+    fn generate_password_starting_from_last_password() {
+        let mut iter = password_generator_iter(
+            vec!['a', 'b', 'c'],
+            1,
+            2,
+            Some("cc".to_string()),
+            ProgressBar::hidden(),
+        );
+        assert_eq!(iter.size_hint(), (1, Some(1)));
+        assert_eq!(iter.next(), Some(b"cc".to_vec()));
         assert_eq!(iter.next(), None);
     }
 
