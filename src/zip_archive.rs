@@ -1,5 +1,6 @@
 use crate::finder_errors::FinderError;
 use crate::verifier::Verifier;
+use crate::zipcrypto::ZipCryptoFilter;
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use std::fs::File;
@@ -250,20 +251,48 @@ fn decrypts<R: Read + Seek>(
 pub struct ZipCryptoVerifier {
     archive: ZipArchive<Cursor<Arc<[u8]>>>,
     file_number: usize,
+    filter: Option<ZipCryptoFilter>,
 }
 
 impl ZipCryptoVerifier {
     pub fn new(archive_bytes: Arc<[u8]>, file_number: usize) -> Result<Self, FinderError> {
         Ok(Self {
+            filter: ZipCryptoFilter::read(Cursor::new(archive_bytes.clone()), file_number),
             archive: ZipArchive::new(Cursor::new(archive_bytes))?,
             file_number,
         })
     }
 }
 
+/// How many ZipCrypto candidates are filtered side by side.
+const ZIPCRYPTO_LANES: usize = 4;
+
 impl Verifier for ZipCryptoVerifier {
+    const BATCH_SIZE: usize = 16 * ZIPCRYPTO_LANES;
+
     fn check(&mut self, password: &[u8]) -> Result<bool, FinderError> {
         decrypts(&mut self.archive, self.file_number, password)
+    }
+
+    fn find_match(&mut self, candidates: &[Vec<u8>]) -> Result<Option<usize>, FinderError> {
+        let (groups, rest) = candidates.as_chunks::<ZIPCRYPTO_LANES>();
+        for (group_index, group) in groups.iter().enumerate() {
+            let accepted = match &self.filter {
+                Some(filter) => filter.accepts_each(group.each_ref().map(Vec::as_slice)),
+                None => [true; ZIPCRYPTO_LANES],
+            };
+            for (lane, candidate) in group.iter().enumerate() {
+                if accepted[lane] && self.check(candidate)? {
+                    return Ok(Some(group_index * ZIPCRYPTO_LANES + lane));
+                }
+            }
+        }
+        for (index, candidate) in rest.iter().enumerate() {
+            if self.check(candidate)? {
+                return Ok(Some(groups.len() * ZIPCRYPTO_LANES + index));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -387,6 +416,7 @@ mod tests {
     fn every_encryption_accepts_only_the_right_password() {
         for name in [
             "zipcrypto",
+            "zipcrypto-crc",
             "aes128",
             "aes192",
             "aes256",

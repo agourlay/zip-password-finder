@@ -18,3 +18,4 @@ pub mod sevenz_archive;
 pub mod strategy;
 pub mod verifier;
 pub mod zip_archive;
+pub mod zipcrypto;
