@@ -140,17 +140,20 @@ impl Search<'_> {
             Progress::hidden()
         };
         let mut verifier = make_verifier()?;
-        let candidates = self.strategy.candidates(index, self.workers, progress)?;
-        for (count, candidate) in candidates.enumerate() {
+        let mut candidates = self.strategy.candidates(index, self.workers, progress)?;
+        // Filled over and over, so that candidates need no allocation.
+        let mut candidate = Vec::new();
+        let mut count = 0;
+        while candidates.next_into(&mut candidate)? {
             // Both loads are negligible next to testing a candidate.
             if done.load(Ordering::Relaxed) || self.stop_signal.load(Ordering::Relaxed) {
                 return Ok(WorkerEnd::Stopped);
             }
-            let candidate = candidate?;
             if verifier.check(&candidate)? {
                 return Ok(WorkerEnd::Found(verifier.effective_password(&candidate)));
             }
-            tested.0.store(count + 1, Ordering::Relaxed);
+            count += 1;
+            tested.0.store(count, Ordering::Relaxed);
         }
         Ok(WorkerEnd::Exhausted)
     }
@@ -170,10 +173,12 @@ impl Search<'_> {
         let Some(last_tested) = first_untested.checked_sub(1) else {
             return Ok(None);
         };
-        let mut candidates = self
+        let mut password = Vec::new();
+        let exists = self
             .strategy
-            .candidates(last_tested, 1, Progress::hidden())?;
-        Ok(candidates.next().transpose()?)
+            .candidates(last_tested, 1, Progress::hidden())?
+            .next_into(&mut password)?;
+        Ok(exists.then_some(password))
     }
 }
 

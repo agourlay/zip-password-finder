@@ -109,14 +109,13 @@ pub enum Candidates {
     Mask(MaskPasswordGenerator),
 }
 
-impl Iterator for Candidates {
-    type Item = io::Result<Vec<u8>>;
-
-    fn next(&mut self) -> Option<Self::Item> {
+impl Candidates {
+    /// Write the next candidate to `buffer`; `false` once there are none left.
+    pub fn next_into(&mut self, buffer: &mut Vec<u8>) -> io::Result<bool> {
         match self {
-            Self::Dictionary(reader) => reader.next(),
-            Self::Generated(generator) => generator.next().map(Ok),
-            Self::Mask(generator) => generator.next().map(Ok),
+            Self::Dictionary(reader) => reader.next_into(buffer),
+            Self::Generated(generator) => Ok(generator.next_into(buffer)),
+            Self::Mask(generator) => Ok(generator.next_into(buffer)),
         }
     }
 }
@@ -127,11 +126,15 @@ mod tests {
     use crate::password_mask::parse_mask;
 
     fn collect(strategy: &Strategy, offset: usize, step: usize) -> Vec<Vec<u8>> {
-        strategy
+        let mut candidates = strategy
             .candidates(offset, step, Progress::hidden())
-            .unwrap()
-            .collect::<io::Result<_>>()
-            .unwrap()
+            .unwrap();
+        let mut all = Vec::new();
+        let mut buffer = Vec::new();
+        while candidates.next_into(&mut buffer).unwrap() {
+            all.push(buffer.clone());
+        }
+        all
     }
 
     #[test]

@@ -146,6 +146,17 @@ impl MaskPasswordGenerator {
         generator
     }
 
+    /// Write the next password to `buffer`; `false` once there are none left.
+    pub fn next_into(&mut self, buffer: &mut Vec<u8>) -> bool {
+        let Some(odometer) = &self.odometer else {
+            return false;
+        };
+        buffer.clear();
+        buffer.extend_from_slice(odometer.password());
+        self.advance(self.step);
+        true
+    }
+
     fn advance(&mut self, step: usize) {
         if let Some(odometer) = &mut self.odometer
             && odometer.advance(step).is_err()
@@ -159,9 +170,8 @@ impl Iterator for MaskPasswordGenerator {
     type Item = Vec<u8>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let password = self.odometer.as_ref()?.password().to_vec();
-        self.advance(self.step);
-        Some(password)
+        let mut password = Vec::new();
+        self.next_into(&mut password).then_some(password)
     }
 }
 

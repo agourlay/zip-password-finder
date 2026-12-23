@@ -30,25 +30,26 @@ impl DictionaryReader {
         })
     }
 
-    fn read_password(&mut self) -> io::Result<Option<Vec<u8>>> {
+    /// Write the next password to `buffer`; `false` once there are none left.
+    pub fn next_into(&mut self, buffer: &mut Vec<u8>) -> io::Result<bool> {
         for _ in 0..self.to_skip {
             if self.reader.skip_until(b'\n')? == 0 {
-                return Ok(None);
+                return Ok(false);
             }
         }
         self.to_skip = self.step - 1;
 
-        let mut line = Vec::new();
-        if self.reader.read_until(b'\n', &mut line)? == 0 {
-            return Ok(None);
+        buffer.clear();
+        if self.reader.read_until(b'\n', buffer)? == 0 {
+            return Ok(false);
         }
-        if line.last() == Some(&b'\n') {
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
+        if buffer.last() == Some(&b'\n') {
+            buffer.pop();
+            if buffer.last() == Some(&b'\r') {
+                buffer.pop();
             }
         }
-        Ok(Some(line))
+        Ok(true)
     }
 }
 
@@ -56,7 +57,12 @@ impl Iterator for DictionaryReader {
     type Item = io::Result<Vec<u8>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.read_password().transpose()
+        let mut password = Vec::new();
+        match self.next_into(&mut password) {
+            Ok(true) => Some(Ok(password)),
+            Ok(false) => None,
+            Err(e) => Some(Err(e)),
+        }
     }
 }
 
