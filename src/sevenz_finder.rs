@@ -52,8 +52,10 @@ pub fn sevenz_password_finder(
         } => {
             let total =
                 password_generator_count(charset.len(), *min_password_len, *max_password_len);
+            // The count includes the starting password itself, which has
+            // not been tried yet, so it is not skipped.
             let skip = starting_password.as_ref().map_or(0, |sp| {
-                password_count_already_generated(charset, *min_password_len, sp)
+                password_count_already_generated(charset, *min_password_len, sp).saturating_sub(1)
             });
             (total, skip)
         }

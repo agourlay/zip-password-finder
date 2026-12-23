@@ -78,10 +78,15 @@ impl PasswordGenerator {
             let password_len = password.len();
             let already_generated_count =
                 password_count_already_generated(&charset, min_size, &starting_password);
-            // decrease number of password to generate
-            total_to_generate -= already_generated_count;
+            // `already_generated_count` includes the starting password
+            // itself, which is still to be generated, so add it back.
+            // Otherwise the last password of the search space is skipped.
+            total_to_generate = total_to_generate
+                .saturating_sub(already_generated_count)
+                .saturating_add(1);
+            let skipped_count = already_generated_count.saturating_sub(1);
             progress_bar.println(format!(
-                "Starting search space for password length {password_len} from {starting_password} (skipping {already_generated_count} passwords)"
+                "Starting search space for password length {password_len} from {starting_password} (skipping {skipped_count} passwords)"
             ));
         } else {
             // possible passwords at min size
@@ -119,11 +124,6 @@ impl Iterator for PasswordGenerator {
             return Some(self.password.clone());
         }
 
-        // end of search space
-        if self.generated_count == self.total_to_generate {
-            return None;
-        }
-
         // Odometer-style increment from rightmost position
         let mut carry = true;
         for i in (0..self.password.len()).rev() {
@@ -142,9 +142,9 @@ impl Iterator for PasswordGenerator {
         if carry {
             // All positions overflowed -> increase length
             let new_len = self.password.len() + 1;
-            // Stop on length rather than relying solely on `total_to_generate`,
-            // which saturates for very large search spaces and would otherwise
-            // let a spurious over-length password slip through.
+            // End of search space. Stop on length rather than on
+            // `total_to_generate`, which saturates for very large search spaces
+            // and is therefore only used as a size hint.
             if new_len > self.max_size {
                 return None;
             }
@@ -161,7 +161,7 @@ impl Iterator for PasswordGenerator {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.total_to_generate - self.generated_count;
+        let remaining = self.total_to_generate.saturating_sub(self.generated_count);
         (remaining, Some(remaining))
     }
 }
@@ -233,7 +233,40 @@ mod tests {
         assert_eq!(iter.next(), Some(b"bc".to_vec()));
         assert_eq!(iter.next(), Some(b"ca".to_vec()));
         assert_eq!(iter.next(), Some(b"cb".to_vec()));
+        // The last password of the search space must not be skipped.
+        assert_eq!(iter.next(), Some(b"cc".to_vec()));
         assert_eq!(iter.next(), None);
+    }
+
+    #[test]
+    fn generate_password_starting_from_last_password() {
+        let mut iter = password_generator_iter(
+            vec!['a', 'b', 'c'],
+            1,
+            2,
+            Some("cc".to_string()),
+            ProgressBar::hidden(),
+        );
+        assert_eq!(iter.size_hint(), (1, Some(1)));
+        assert_eq!(iter.next(), Some(b"cc".to_vec()));
+        assert_eq!(iter.next(), None);
+    }
+
+    #[test]
+    fn generate_password_starting_from_saturated_search_space() {
+        // 95^10 exceeds usize::MAX, so both the total and the already generated
+        // counts saturate; the generator must still continue past the first password.
+        let charset: Vec<char> = (b' '..=b'~').map(char::from).collect();
+        let mut iter = password_generator_iter(
+            charset,
+            10,
+            10,
+            Some("password00".to_string()),
+            ProgressBar::hidden(),
+        );
+        assert_eq!(iter.next(), Some(b"password00".to_vec()));
+        assert_eq!(iter.next(), Some(b"password01".to_vec()));
+        assert_eq!(iter.next(), Some(b"password02".to_vec()));
     }
 
     #[test]
