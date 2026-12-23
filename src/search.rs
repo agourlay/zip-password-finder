@@ -142,20 +142,35 @@ impl Search<'_> {
         let mut verifier = make_verifier()?;
         let mut candidates = self.strategy.candidates(index, self.workers, progress)?;
         // Filled over and over, so that candidates need no allocation.
-        let mut candidate = Vec::new();
+        let mut batch = vec![Vec::new(); V::BATCH_SIZE];
         let mut count = 0;
-        while candidates.next_into(&mut candidate)? {
-            // Both loads are negligible next to testing a candidate.
-            if done.load(Ordering::Relaxed) || self.stop_signal.load(Ordering::Relaxed) {
+        loop {
+            // Candidates read before an error are still worth testing.
+            let mut end = None;
+            let mut filled = 0;
+            while filled < batch.len() && end.is_none() {
+                match candidates.next_into(&mut batch[filled]) {
+                    Ok(true) => filled += 1,
+                    Ok(false) => end = Some(Ok(WorkerEnd::Exhausted)),
+                    Err(e) => end = Some(Err(e.into())),
+                }
+            }
+            let batch = &batch[..filled];
+            // Both loads are negligible next to testing candidates.
+            if !batch.is_empty()
+                && (done.load(Ordering::Relaxed) || self.stop_signal.load(Ordering::Relaxed))
+            {
                 return Ok(WorkerEnd::Stopped);
             }
-            if verifier.check(&candidate)? {
-                return Ok(WorkerEnd::Found(verifier.effective_password(&candidate)));
+            if let Some(found) = verifier.find_match(batch)? {
+                return Ok(WorkerEnd::Found(verifier.effective_password(&batch[found])));
             }
-            count += 1;
+            count += filled;
             tested.0.store(count, Ordering::Relaxed);
+            if let Some(end) = end {
+                return end;
+            }
         }
-        Ok(WorkerEnd::Exhausted)
     }
 
     /// The last candidate before the first untested one. Workers advance at

@@ -361,16 +361,20 @@ mod tests {
 
     fn checks(path: &str, password: &str) -> bool {
         let target = ZipTarget::open(Path::new(path), None).unwrap();
-        let password = password.as_bytes();
-        match target.encryption {
+        // among enough wrong candidates to go through every code path
+        let mut candidates: Vec<_> = (0..70u32).map(|n| n.to_string().into_bytes()).collect();
+        candidates.insert(37, password.as_bytes().to_vec());
+        let found = match target.encryption {
             ZipEncryption::ZipCrypto(bytes) => ZipCryptoVerifier::new(bytes, target.file_number)
                 .unwrap()
-                .check(password),
+                .find_match(&candidates),
             ZipEncryption::Aes(info) => AesVerifier::new(&target.path, target.file_number, info)
                 .unwrap()
-                .check(password),
+                .find_match(&candidates),
         }
-        .unwrap()
+        .unwrap();
+        assert!(matches!(found, None | Some(37)));
+        found.is_some()
     }
 
     fn open_error(path: &str, file_number: Option<usize>) -> String {
