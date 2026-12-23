@@ -1,69 +1,62 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::io::{self, BufRead, BufReader};
+use std::path::Path;
 
-pub fn password_reader_count(file_path: PathBuf) -> Result<usize, std::io::Error> {
-    // compute the number of lines in the file
-    let file = File::open(file_path)?;
-    let mut reader = BufReader::new(file);
-    let mut total_password_count = 0;
-    let mut line_buffer = Vec::new();
-    loop {
-        // count line number without reallocating each line
-        // read_until to avoid UTF-8 validation (unlike read_line which produce a String)
-        let res = reader.read_until(b'\n', &mut line_buffer)?;
-        if res == 0 {
-            // end of file
-            break;
-        }
-        line_buffer.clear();
-        total_password_count += 1;
+/// Number of lines in the file.
+pub fn password_reader_count(file_path: &Path) -> io::Result<usize> {
+    let mut reader = BufReader::new(File::open(file_path)?);
+    let mut count = 0;
+    while reader.skip_until(b'\n')? != 0 {
+        count += 1;
     }
-    Ok(total_password_count)
+    Ok(count)
 }
 
-pub fn password_dictionary_reader_iter(file_path: PathBuf) -> impl Iterator<Item = Vec<u8>> {
-    DictionaryReader::new(file_path)
-}
-
-struct DictionaryReader {
+/// Reads passwords as raw bytes, without assuming that they are valid UTF-8.
+pub struct DictionaryReader {
     reader: BufReader<File>,
-    line_buffer: Vec<u8>,
+    /// Lines to skip before the next password
+    to_skip: usize,
+    step: usize,
 }
 
 impl DictionaryReader {
-    pub fn new(file_path: PathBuf) -> Self {
-        let file = File::open(file_path).expect("Unable to open file");
-        let reader = BufReader::new(file);
-        Self {
-            reader,
-            line_buffer: Vec::new(),
+    /// Read every `step`-th line, starting with the one at position `offset`.
+    pub fn new(file_path: &Path, offset: usize, step: usize) -> io::Result<Self> {
+        Ok(Self {
+            reader: BufReader::new(File::open(file_path)?),
+            to_skip: offset,
+            step,
+        })
+    }
+
+    fn read_password(&mut self) -> io::Result<Option<Vec<u8>>> {
+        for _ in 0..self.to_skip {
+            if self.reader.skip_until(b'\n')? == 0 {
+                return Ok(None);
+            }
         }
+        self.to_skip = self.step - 1;
+
+        let mut line = Vec::new();
+        if self.reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(None);
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+        }
+        Ok(Some(line))
     }
 }
 
 impl Iterator for DictionaryReader {
-    type Item = Vec<u8>;
+    type Item = io::Result<Vec<u8>>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            self.line_buffer.clear();
-            let res = self.reader.read_until(b'\n', &mut self.line_buffer);
-            match res {
-                Ok(0) => return None,
-                Ok(_) => {
-                    // cleanup line endings
-                    if self.line_buffer.last() == Some(&b'\n') {
-                        self.line_buffer.pop();
-                        if self.line_buffer.last() == Some(&b'\r') {
-                            self.line_buffer.pop();
-                        }
-                    }
-                    return Some(self.line_buffer.clone());
-                }
-                Err(_) => continue,
-            }
-        }
+        self.read_password().transpose()
     }
 }
 
@@ -73,23 +66,23 @@ mod tests {
 
     #[test]
     fn read_passwords_from_dictionary() {
-        let path = PathBuf::from("test-files/generated-passwords-lowercase.txt");
-        let iter = password_dictionary_reader_iter(path);
+        let path = Path::new("test-files/generated-passwords-lowercase.txt");
+        let iter = DictionaryReader::new(path, 0, 1).unwrap();
         assert_eq!(iter.count(), 18278);
     }
 
     #[test]
     fn password_count_matches_iterator_count() {
-        let path = PathBuf::from("test-files/generated-passwords-lowercase.txt");
+        let path = Path::new("test-files/generated-passwords-lowercase.txt");
         let count = password_reader_count(path).unwrap();
         assert_eq!(count, 18278);
     }
 
     #[test]
     fn dictionary_reader_trims_lines() {
-        let path = PathBuf::from("test-files/generated-passwords-lowercase.txt");
-        let mut iter = password_dictionary_reader_iter(path);
-        let first = iter.next().unwrap();
+        let path = Path::new("test-files/generated-passwords-lowercase.txt");
+        let mut iter = DictionaryReader::new(path, 0, 1).unwrap();
+        let first = iter.next().unwrap().unwrap();
         // should not contain trailing newline or carriage return
         assert!(!first.ends_with(b"\n"));
         assert!(!first.ends_with(b"\r"));

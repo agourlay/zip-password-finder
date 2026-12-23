@@ -19,7 +19,7 @@ If this tool helped you recover an archive, consider [sponsoring the project on 
 - Supports ZIP (ZipCrypto + AES) and 7z (AES-256) archives
 - Multi-threaded, using all physical CPU cores by default
 - Three attack modes: brute force, dictionary, and mask attack
-- Graceful interruption with Ctrl-C, displaying the last password tested
+- Graceful interruption with Ctrl-C, displaying a password that is safe to resume from
 - Resume brute force from a specific password with `--starting-password`
 - Automatic detection of encrypted files within multi-file archives
 - Progress bar with throughput and ETA
@@ -45,11 +45,12 @@ The available charset presets are:
   h | 0123456789abcdef           [0-9a-f]
   H | 0123456789ABCDEF           [0-9A-F]
   s | «space»!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~
+  a | all printable, same as luds
 ```
 
 Presets can be combined, e.g. `lud` (the default) uses lowercase + uppercase + digits.
 
-Alternatively, a custom charset file can be provided with `--charset-file`. It should be a text file containing a single line of characters to use for the generation.
+Alternatively, a custom charset file can be provided with `--charset-file`. It should be a text file containing a single line of characters to use for the generation. Line endings are ignored.
 
 To resume an interrupted brute force search, use `--starting-password` to skip ahead:
 
@@ -57,9 +58,11 @@ To resume an interrupted brute force search, use `--starting-password` to skip a
 zip-password-finder archive.zip --starting-password "abc"
 ```
 
+After a Ctrl-C, use the reported `Last password processed`: everything before it was tested, whatever the pace of each worker. Keep the same charset and password lengths when resuming.
+
 ### Dictionary
 
-Tests passwords from a text file, one word per line.
+Tests passwords from a text file, one word per line. Words are used as raw bytes for ZIP. 7z passwords are Unicode, so words that are not valid UTF-8 are read as Latin-1.
 
 ```bash
 zip-password-finder archive.zip -p wordlist.txt
@@ -126,6 +129,10 @@ A few things to keep in mind, all stemming from 7z's design rather than this too
 - **AES-256 only**, which is what every recent 7z build produces.
 - Unlike ZIP, 7z has no cheap per-candidate verifier, so each password is fully decrypt-and-checked. The `--file-number` option is **rejected** for 7z (it selects an entry in a multi-file ZIP; for 7z any encrypted entry proves the password). Verification uses whichever entry is cheapest to decode — the smallest one for non-solid archives — to keep the check fast even when the archive holds a large file.
 
+## Which file is attacked in a ZIP
+
+The first encrypted file that passwords can be checked against is selected. Use `--file-number` to pick another one by index; it is an error if that file does not exist, is not encrypted, or cannot be used. An empty ZipCrypto file cannot be used: with no content to verify, 1 wrong password in 256 would be accepted.
+
 ## Installation
 
 ### Releases
@@ -152,7 +159,7 @@ paru -S zip-password-finder
 
 ```bash
 ./zip-password-finder -h
-Find the password of protected ZIP files
+Find the password of protected ZIP and 7z archives
 
 Usage: zip-password-finder [OPTIONS] <file>
 
@@ -160,13 +167,13 @@ Arguments:
   <file>  path to the zip or 7z input file
 
 Options:
-  -w, --workers <count>               number of workers
+  -w, --workers <count>               number of workers [default: number of physical CPU cores]
   -p, --password-dictionary <file>    path to a password dictionary file
   -c, --charset <preset>              charset preset(s) to combine for brute force [default: lud]
       --charset-file <file>           path to a charset file
       --min-password-len <len>        minimum password length [default: 1]
       --max-password-len <len>        maximum password length [default: 6]
-      --file-number <index>           file number in the zip archive [default: 0]
+      --file-number <index>           index of the file to attack in the zip archive [default: first usable one]
   -s, --starting-password <password>  password to start from
   -m, --mask <pattern>                mask pattern for mask attack (e.g. '?l?l?l?d?d')
   -1, --custom-charset-1 <chars>      custom charset 1 for mask attack, referenced as ?1 (e.g. 'aeiou' or '?l?d')
@@ -187,11 +194,11 @@ The found password is written to **stdout**; progress and status go to **stderr*
 password=$(zip-password-finder archive.zip -p wordlist.txt --quiet) && echo "got: $password"
 ```
 
-Exit codes follow the `grep` convention: **0** if the password was found, **1** if the search finished without it, **2** on error. Three output modes:
+Exit codes follow the `grep` convention: **0** if the password was found, **1** if the search finished without it, **2** on error. A search interrupted with Ctrl-C exits with **130**. Three output modes:
 
 - default — human-readable `Password found: <password>` on stdout
 - `--quiet` / `-q` — just the bare password on stdout (nothing if not found), no progress
-- `--json` — a JSON object on stdout, e.g. `{"found":true,"password":"secret","file":"archive.zip","elapsed_ms":1234}`
+- `--json` — a JSON object on stdout, e.g. `{"found":true,"password":"secret","file":"archive.zip","elapsed_ms":1234}`. An interrupted search adds `"interrupted":true` and `"last_tested"`, and a password that is not valid UTF-8 comes with its bytes in `"password_hex"`
 
 ## Performance
 

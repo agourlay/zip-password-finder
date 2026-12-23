@@ -119,7 +119,7 @@
     <h2>Made to go fast</h2>
     <p>Every physical core runs a worker. ZIP uses a cheap per-candidate
     verifier; a native build with SHA instructions goes faster still. Ctrl-C
-    stops cleanly and shows the last password tried.</p>
+    stops cleanly and shows where to resume from.</p>
   </div>
 </section>
 
@@ -190,11 +190,11 @@
       that the archive is unbreakable. Widen the charset (<code>-c</code>), raise
       <code>--max-password-len</code>, or switch to a wordlist. Exit codes follow
       <code>grep</code>: <b>0</b> found, <b>1</b> searched but not found,
-      <b>2</b> an error.</p>
+      <b>2</b> an error, <b>130</b> interrupted with Ctrl-C.</p>
     </details>
     <details>
       <summary>Can I stop and resume a long run?</summary>
-      <p>Yes. Ctrl-C stops cleanly and prints the last password it tried. For a
+      <p>Yes. Ctrl-C stops cleanly and prints a password that is safe to resume from. For a
       brute-force search, start again from there with
       <code>--starting-password</code> so you do not retread ground.</p>
     </details>

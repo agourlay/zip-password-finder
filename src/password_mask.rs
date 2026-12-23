@@ -1,9 +1,7 @@
-use crate::charsets::{
-    charset_digits, charset_lowercase_hex, charset_lowercase_letters, charset_symbols,
-    charset_uppercase_hex, charset_uppercase_letters, ensure_ascii,
-};
+use crate::charsets::{builtin_charset, ensure_ascii};
 use crate::finder_errors::FinderError;
-use crate::finder_errors::FinderError::CliArgumentError;
+use crate::odometer::Odometer;
+use std::str::Chars;
 
 /// A parsed mask is a sequence of positions, each with its own charset.
 #[derive(Clone, Debug)]
@@ -11,23 +9,28 @@ pub struct ParsedMask {
     pub positions: Vec<Vec<char>>,
 }
 
-/// Resolve a built-in charset token character to its charset.
-fn resolve_builtin_token(token: char) -> Option<Vec<char>> {
-    match token {
-        'l' => Some(charset_lowercase_letters()),
-        'u' => Some(charset_uppercase_letters()),
-        'd' => Some(charset_digits()),
-        's' => Some(charset_symbols()),
-        'a' => {
-            let mut all = charset_lowercase_letters();
-            all.extend(charset_uppercase_letters());
-            all.extend(charset_digits());
-            all.extend(charset_symbols());
-            Some(all)
-        }
-        'h' => Some(charset_lowercase_hex()),
-        'H' => Some(charset_uppercase_hex()),
-        _ => None,
+/// One element of a mask or of a custom charset definition.
+enum Token {
+    /// A plain character, or `??` for a literal question mark
+    Literal(char),
+    /// `?x`
+    Reference(char),
+}
+
+/// Splits a pattern into tokens; `None` marks a trailing incomplete `?`.
+struct Tokens<'a>(Chars<'a>);
+
+impl Iterator for Tokens<'_> {
+    type Item = Option<Token>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        Some(match self.0.next()? {
+            '?' => self.0.next().map(|c| match c {
+                '?' => Token::Literal('?'),
+                other => Token::Reference(other),
+            }),
+            literal => Some(Token::Literal(literal)),
+        })
     }
 }
 
@@ -40,52 +43,33 @@ fn resolve_builtin_token(token: char) -> Option<Vec<char>> {
 /// For example: `?l?d` expands to lowercase letters + digits,
 /// `aeiou` is just those 5 vowels, `?l@#$` is lowercase + @, #, $.
 pub fn parse_custom_charset(definition: &str) -> Result<Vec<char>, FinderError> {
-    let mut charset = Vec::new();
-    let mut chars = definition.chars();
-
-    while let Some(c) = chars.next() {
-        if c == '?' {
-            match chars.next() {
-                Some('?') => charset.push('?'),
-                Some(token) => {
-                    if let Some(builtin) = resolve_builtin_token(token) {
-                        charset.extend(builtin);
-                    } else {
-                        return Err(CliArgumentError {
-                            message: format!(
-                                "Unknown token '?{token}' in custom charset definition"
-                            ),
-                        });
-                    }
-                }
-                None => {
-                    return Err(CliArgumentError {
-                        message: "Custom charset definition ends with incomplete token '?'"
-                            .to_string(),
-                    });
-                }
+    let mut expanded = Vec::new();
+    for token in Tokens(definition.chars()) {
+        match token {
+            Some(Token::Literal(c)) => expanded.push(c),
+            Some(Token::Reference(c)) => expanded.extend(builtin_charset(c).ok_or_else(|| {
+                FinderError::cli(format!("Unknown token '?{c}' in custom charset definition"))
+            })?),
+            None => {
+                return Err(FinderError::cli(
+                    "Custom charset definition ends with incomplete token '?'",
+                ));
             }
-        } else {
+        }
+    }
+    if expanded.is_empty() {
+        return Err(FinderError::cli("Custom charset definition is empty"));
+    }
+    ensure_ascii(&expanded)?;
+
+    // deduplicate while preserving order
+    let mut charset = Vec::new();
+    for c in expanded {
+        if !charset.contains(&c) {
             charset.push(c);
         }
     }
-
-    if charset.is_empty() {
-        return Err(CliArgumentError {
-            message: "Custom charset definition is empty".to_string(),
-        });
-    }
-
-    // deduplicate while preserving order
-    let mut seen = Vec::with_capacity(charset.len());
-    for c in charset {
-        if !seen.contains(&c) {
-            seen.push(c);
-        }
-    }
-
-    ensure_ascii(&seen)?;
-    Ok(seen)
+    Ok(charset)
 }
 
 /// Custom charsets `?1` through `?4`, indexed 0-3.
@@ -106,103 +90,68 @@ pub type CustomCharsets = [Option<Vec<char>>; 4];
 /// - Any other character = literal
 pub fn parse_mask(mask: &str, custom_charsets: &CustomCharsets) -> Result<ParsedMask, FinderError> {
     let mut positions = Vec::new();
-    let mut chars = mask.chars();
-
-    while let Some(c) = chars.next() {
-        if c == '?' {
-            match chars.next() {
-                Some('?') => positions.push(vec!['?']),
-                Some(token @ '1'..='4') => {
-                    let idx = (token as usize) - ('1' as usize);
-                    match &custom_charsets[idx] {
-                        Some(charset) => positions.push(charset.clone()),
-                        None => {
-                            return Err(CliArgumentError {
-                                message: format!(
-                                    "Custom charset ?{token} used in mask but --custom-charset-{token} not provided"
-                                ),
-                            });
-                        }
-                    }
-                }
-                Some(token) => {
-                    if let Some(builtin) = resolve_builtin_token(token) {
-                        positions.push(builtin);
-                    } else {
-                        return Err(CliArgumentError {
-                            message: format!("Unknown mask token '?{token}'"),
-                        });
-                    }
-                }
-                None => {
-                    return Err(CliArgumentError {
-                        message: "Mask ends with incomplete token '?'".to_string(),
-                    });
-                }
+    for token in Tokens(mask.chars()) {
+        positions.push(match token {
+            Some(Token::Literal(c)) => vec![c],
+            Some(Token::Reference(c @ '1'..='4')) => {
+                let index = c as usize - '1' as usize;
+                custom_charsets[index].clone().ok_or_else(|| {
+                    FinderError::cli(format!(
+                        "Custom charset ?{c} used in mask but --custom-charset-{c} not provided"
+                    ))
+                })?
             }
-        } else {
-            positions.push(vec![c]);
-        }
-    }
-
-    if positions.is_empty() {
-        return Err(CliArgumentError {
-            message: "Mask pattern is empty".to_string(),
+            Some(Token::Reference(c)) => builtin_charset(c)
+                .ok_or_else(|| FinderError::cli(format!("Unknown mask token '?{c}'")))?,
+            None => return Err(FinderError::cli("Mask ends with incomplete token '?'")),
         });
     }
-
+    if positions.is_empty() {
+        return Err(FinderError::cli("Mask pattern is empty"));
+    }
     // Built-in tokens are ASCII; literal characters in the mask may not be.
     for position in &positions {
         ensure_ascii(position)?;
     }
-
     Ok(ParsedMask { positions })
 }
 
-/// Compute the total number of passwords for a parsed mask.
-///
-/// Saturates at `usize::MAX` instead of wrapping, so an enormous mask space never
-/// collapses to a small (wrong) count that would stop the generator early.
+/// Compute the total number of passwords for a parsed mask, saturating at
+/// `usize::MAX`.
 pub fn mask_password_count(mask: &ParsedMask) -> usize {
     mask.positions
         .iter()
-        .map(|p| p.len())
-        .fold(1usize, |acc, len| acc.saturating_mul(len))
+        .fold(1, |count: usize, p| count.saturating_mul(p.len()))
 }
 
-struct MaskPasswordGenerator {
-    positions: Vec<Vec<u8>>,
-    indices: Vec<usize>,
-    total: usize,
-    generated: usize,
-    finished: bool,
+pub struct MaskPasswordGenerator {
+    /// `None` once the search space is exhausted
+    odometer: Option<Odometer>,
+    step: usize,
 }
 
 impl MaskPasswordGenerator {
-    fn new(mask: ParsedMask) -> Self {
-        let total = mask_password_count(&mask);
-        let len = mask.positions.len();
-        // Convert char positions to u8 once at construction
-        let positions = mask
+    /// Generate every `step`-th password from position `offset`.
+    pub fn new(mask: &ParsedMask, offset: usize, step: usize) -> Self {
+        let charsets = mask
             .positions
-            .into_iter()
-            .map(|chars| chars.into_iter().map(|c| c as u8).collect())
+            .iter()
+            .map(|chars| chars.iter().map(|&c| c as u8).collect())
             .collect();
-        Self {
-            positions,
-            indices: vec![0; len],
-            total,
-            generated: 0,
-            finished: total == 0,
-        }
+        let mut generator = Self {
+            odometer: Some(Odometer::new(charsets)),
+            step,
+        };
+        generator.advance(offset);
+        generator
     }
 
-    fn current_password(&self) -> Vec<u8> {
-        self.indices
-            .iter()
-            .enumerate()
-            .map(|(pos, &idx)| self.positions[pos][idx])
-            .collect()
+    fn advance(&mut self, step: usize) {
+        if let Some(odometer) = &mut self.odometer
+            && odometer.advance(step).is_err()
+        {
+            self.odometer = None;
+        }
     }
 }
 
@@ -210,41 +159,10 @@ impl Iterator for MaskPasswordGenerator {
     type Item = Vec<u8>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.finished {
-            return None;
-        }
-
-        let password = self.current_password();
-        self.generated += 1;
-
-        if self.generated == self.total {
-            self.finished = true;
-        } else {
-            // Increment: rightmost position first (odometer style)
-            let mut carry = true;
-            for i in (0..self.indices.len()).rev() {
-                if carry {
-                    self.indices[i] += 1;
-                    if self.indices[i] >= self.positions[i].len() {
-                        self.indices[i] = 0;
-                    } else {
-                        carry = false;
-                    }
-                }
-            }
-        }
-
+        let password = self.odometer.as_ref()?.password().to_vec();
+        self.advance(self.step);
         Some(password)
     }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.total - self.generated;
-        (remaining, Some(remaining))
-    }
-}
-
-pub fn mask_password_iter(mask: ParsedMask) -> impl Iterator<Item = Vec<u8>> {
-    MaskPasswordGenerator::new(mask)
 }
 
 #[cfg(test)]
@@ -319,7 +237,7 @@ mod tests {
     #[test]
     fn generate_small_mask() {
         let mask = parse_mask("?d", &NO_CUSTOM).unwrap();
-        let passwords: Vec<Vec<u8>> = mask_password_iter(mask).collect();
+        let passwords: Vec<Vec<u8>> = MaskPasswordGenerator::new(&mask, 0, 1).collect();
         assert_eq!(passwords.len(), 10);
         assert_eq!(passwords[0], b"0");
         assert_eq!(passwords[9], b"9");
@@ -328,7 +246,7 @@ mod tests {
     #[test]
     fn generate_two_digit_mask() {
         let mask = parse_mask("?d?d", &NO_CUSTOM).unwrap();
-        let passwords: Vec<Vec<u8>> = mask_password_iter(mask).collect();
+        let passwords: Vec<Vec<u8>> = MaskPasswordGenerator::new(&mask, 0, 1).collect();
         assert_eq!(passwords.len(), 100);
         assert_eq!(passwords[0], b"00");
         assert_eq!(passwords[1], b"01");
@@ -340,7 +258,7 @@ mod tests {
     #[test]
     fn generate_literal_prefix_mask() {
         let mask = parse_mask("ab?d", &NO_CUSTOM).unwrap();
-        let passwords: Vec<Vec<u8>> = mask_password_iter(mask).collect();
+        let passwords: Vec<Vec<u8>> = MaskPasswordGenerator::new(&mask, 0, 1).collect();
         assert_eq!(passwords.len(), 10);
         assert_eq!(passwords[0], b"ab0");
         assert_eq!(passwords[9], b"ab9");
@@ -349,7 +267,7 @@ mod tests {
     #[test]
     fn generate_all_literals() {
         let mask = parse_mask("hello", &NO_CUSTOM).unwrap();
-        let passwords: Vec<Vec<u8>> = mask_password_iter(mask).collect();
+        let passwords: Vec<Vec<u8>> = MaskPasswordGenerator::new(&mask, 0, 1).collect();
         assert_eq!(passwords.len(), 1);
         assert_eq!(passwords[0], b"hello");
     }
@@ -429,7 +347,7 @@ mod tests {
     fn mask_with_multiple_custom_charsets() {
         let custom: CustomCharsets = [Some(vec!['a', 'b']), Some(vec!['1', '2', '3']), None, None];
         let mask = parse_mask("?1?2", &custom).unwrap();
-        let passwords: Vec<Vec<u8>> = mask_password_iter(mask).collect();
+        let passwords: Vec<Vec<u8>> = MaskPasswordGenerator::new(&mask, 0, 1).collect();
         assert_eq!(passwords.len(), 6); // 2 * 3
         assert_eq!(passwords[0], b"a1");
         assert_eq!(passwords[1], b"a2");
@@ -449,18 +367,6 @@ mod tests {
         let custom: CustomCharsets = [None, None, None, Some(vec!['!', '@'])];
         let mask = parse_mask("?4", &custom).unwrap();
         assert_eq!(mask.positions[0], vec!['!', '@']);
-    }
-
-    #[test]
-    fn size_hint_accurate() {
-        let mask = parse_mask("?d?d", &NO_CUSTOM).unwrap();
-        let mut iter = MaskPasswordGenerator::new(mask);
-        assert_eq!(iter.size_hint(), (100, Some(100)));
-        iter.next();
-        assert_eq!(iter.size_hint(), (99, Some(99)));
-        // exhaust the iterator
-        let remaining: Vec<_> = iter.collect();
-        assert_eq!(remaining.len(), 99);
     }
 
     #[test]
@@ -489,7 +395,7 @@ mod tests {
         ];
         let mask = parse_mask("?1?2?3?4", &custom).unwrap();
         assert_eq!(mask_password_count(&mask), 12); // 2 * 2 * 1 * 3
-        let passwords: Vec<Vec<u8>> = mask_password_iter(mask).collect();
+        let passwords: Vec<Vec<u8>> = MaskPasswordGenerator::new(&mask, 0, 1).collect();
         assert_eq!(passwords.len(), 12);
         assert_eq!(passwords[0], b"a1x!");
         assert_eq!(passwords[11], b"b2x#");

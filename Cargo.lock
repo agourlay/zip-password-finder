@@ -517,12 +517,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "humantime"
-version = "2.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15cdd26707701c53297e2fa6afb323d55fbc1d0810c3aec078ae3ef0424c3c15"
-
-[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1244,9 +1238,7 @@ dependencies = [
  "clap",
  "criterion",
  "ctrlc",
- "either",
  "hmac",
- "humantime",
  "indicatif",
  "num_cpus",
  "pbkdf2",
