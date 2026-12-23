@@ -1,3 +1,4 @@
+use crate::aes_kdf::{self, VerifierKdf};
 use crate::finder_errors::FinderError;
 use crate::verifier::Verifier;
 use crate::zipcrypto::ZipCryptoFilter;
@@ -300,6 +301,7 @@ pub struct AesVerifier {
     archive: ZipArchive<BufReader<File>>,
     file_number: usize,
     info: AesInfo,
+    kdf: VerifierKdf,
 }
 
 impl AesVerifier {
@@ -307,6 +309,7 @@ impl AesVerifier {
         Ok(Self {
             archive: ZipArchive::new(BufReader::new(File::open(path)?))?,
             file_number,
+            kdf: VerifierKdf::new(&info.salt, info.derived_key_length()),
             info,
         })
     }
@@ -330,58 +333,30 @@ impl AesVerifier {
 }
 
 impl Verifier for AesVerifier {
+    const BATCH_SIZE: usize = aes_kdf::BATCH_SIZE;
+
     fn check(&mut self, password: &[u8]) -> Result<bool, FinderError> {
-        // Cheap filter, rejects 65 535 wrong candidates out of 65 536.
-        let info = &self.info;
-        let verifier = pbkdf2_aes_verifier(password, &info.salt, info.derived_key_length());
-        if verifier != info.verification_value {
-            return Ok(false);
-        }
-        match &info.empty_entry_auth {
+        match &self.info.empty_entry_auth {
             Some(expected) => Ok(self.authenticates_empty_entry(password, expected)),
             None => decrypts(&mut self.archive, self.file_number, password),
         }
     }
-}
 
-/// Derive only the 2-byte WinZip-AES password verifier (the last two bytes of
-/// the PBKDF2-HMAC-SHA1 derived key).
-///
-/// PBKDF2 output blocks are computed independently, and the verifier always sits
-/// in the final block, so only that block needs the full 1000-iteration
-/// derivation. This avoids materializing the full key (2, 3 or 4 SHA-1 blocks
-/// for AES-128/192/256) for the overwhelming majority of candidates, which the
-/// cheap verifier comparison then rejects.
-fn pbkdf2_aes_verifier(password: &[u8], salt: &[u8], derived_key_len: usize) -> [u8; 2] {
-    const H_LEN: usize = 20; // SHA-1 output size
-    // Index (1-based) of the last PBKDF2 block, which holds the verifier.
-    let block_index = derived_key_len.div_ceil(H_LEN) as u32;
-    // Offset of the verifier within that block.
-    let offset = (derived_key_len - 2) - (block_index as usize - 1) * H_LEN;
-
-    // PRF keyed on the password; set up the ipad/opad state once and clone it for
-    // every iteration, like the pbkdf2 crate does internally.
-    let prf =
-        <Hmac<Sha1> as KeyInit>::new_from_slice(password).expect("HMAC accepts any key length");
-
-    // U_1 = PRF(salt || INT_BE(block_index))
-    let mut mac = prf.clone();
-    mac.update(salt);
-    mac.update(&block_index.to_be_bytes());
-    let mut u = mac.finalize().into_bytes();
-    let mut t = u; // T = U_1
-
-    // T = U_1 ^ U_2 ^ ... ^ U_c
-    for _ in 1..AES_PBKDF2_ITERATIONS {
-        let mut mac = prf.clone();
-        mac.update(&u);
-        u = mac.finalize().into_bytes();
-        for (t_byte, u_byte) in t.iter_mut().zip(u.iter()) {
-            *t_byte ^= *u_byte;
+    fn find_match(&mut self, candidates: &[Vec<u8>]) -> Result<Option<usize>, FinderError> {
+        // Cheap filter, rejects 65 535 wrong candidates out of 65 536.
+        let mut possible = Vec::new();
+        self.kdf.derive(candidates, |index, verifier| {
+            if verifier == self.info.verification_value {
+                possible.push(index);
+            }
+        });
+        for index in possible {
+            if self.check(&candidates[index])? {
+                return Ok(Some(index));
+            }
         }
+        Ok(None)
     }
-
-    [t[offset], t[offset + 1]]
 }
 
 #[cfg(test)]
@@ -467,22 +442,5 @@ mod tests {
         let out_of_range = open_error(path, Some(99));
         assert!(out_of_range.contains("out of range"), "{out_of_range}");
         assert!(out_of_range.contains("[1]"), "{out_of_range}");
-    }
-
-    #[test]
-    fn verifier_matches_full_pbkdf2_derivation() {
-        // The fast single-block verifier must equal the last two bytes of the
-        // full derived key for every AES key length (16/24/32 -> dkLen 34/50/66).
-        let salt = b"0123456789abcdef";
-        for aes_key_length in [16usize, 24, 32] {
-            let derived_key_len = 2 * aes_key_length + 2;
-            for password in [b"abc".as_slice(), b"", b"a-longer-password-123"] {
-                let mut full = vec![0u8; derived_key_len];
-                pbkdf2::pbkdf2::<Hmac<Sha1>>(password, salt, 1000, &mut full).unwrap();
-                let expected = [full[derived_key_len - 2], full[derived_key_len - 1]];
-                let actual = pbkdf2_aes_verifier(password, salt, derived_key_len);
-                assert_eq!(actual, expected, "key_len={aes_key_length} pw={password:?}");
-            }
-        }
     }
 }

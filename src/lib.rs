@@ -3,6 +3,7 @@
 //! `finder` picks the archive type, `search` runs the workers, and the two
 //! archive modules provide the [`verifier::Verifier`] each worker checks its
 //! candidates with.
+pub mod aes_kdf;
 pub mod args;
 pub mod charsets;
 pub mod finder;
