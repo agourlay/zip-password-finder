@@ -1,3 +1,6 @@
+#[cfg(target_arch = "x86_64")]
+mod avx512;
+
 use sha1::block_api::compress;
 use sha1::{Digest, Sha1};
 
@@ -57,7 +60,28 @@ impl VerifierKdf {
 
     /// Call `on_verifier` with the index and the verifier of each password.
     pub fn derive(&self, passwords: &[Vec<u8>], mut on_verifier: impl FnMut(usize, [u8; 2])) {
-        for (index, password) in passwords.iter().enumerate() {
+        #[allow(unused_mut)]
+        let mut done = 0;
+        #[cfg(target_arch = "x86_64")]
+        if avx512::is_available() {
+            let (batches, _) = passwords.as_chunks::<{ avx512::LANES }>();
+            for batch in batches {
+                let started = batch.each_ref().map(|password| self.start(password));
+                // SAFETY: AVX-512 support was just checked
+                let results = unsafe {
+                    avx512::iterate(
+                        &started.map(|s| s.inner),
+                        &started.map(|s| s.outer),
+                        &started.map(|s| s.u),
+                    )
+                };
+                for t in results {
+                    on_verifier(done, self.verifier(&t));
+                    done += 1;
+                }
+            }
+        }
+        for (index, password) in passwords.iter().enumerate().skip(done) {
             on_verifier(index, self.verifier(&iterate(self.start(password))));
         }
     }
@@ -157,6 +181,8 @@ mod tests {
                 let password = &passwords[index];
                 pbkdf2::pbkdf2::<Hmac<Sha1>>(password, salt, ITERATIONS, &mut full).unwrap();
                 assert_eq!(verifier, full[2 * aes_key_len..], "password {index}");
+                // whatever the CPU running the tests supports
+                assert_eq!(verifier, kdf.verifier(&iterate(kdf.start(password))));
                 indices.push(index);
             });
             assert_eq!(indices, (0..passwords.len()).collect::<Vec<_>>());
